@@ -11,11 +11,13 @@ from typing_extensions import deprecated
 
 from pyvesync.base_devices.humidifier_base import BreathingLampState, VeSyncHumidifier
 from pyvesync.const import (
+    DUAL_200S_WUSR,
     RGB_FULL_BRIGHTNESS,
     RGB_STALE_DATA_TIMEOUT,
     ConnectionStatus,
     DeviceStatus,
     DryingModes,
+    HumidifierModes,
 )
 from pyvesync.models import humidifier_models as models
 from pyvesync.models.bypass_models import (
@@ -61,11 +63,14 @@ class VeSyncHumid200300S(BypassV2Mixin, VeSyncHumidifier):
         """Initialize 200S/300S Humidifier class."""
         super().__init__(details, manager, feature_map)
 
+    def _reported_mist_mode(self, mode: str) -> str | None:
+        return self._reverse_mist_modes.get(mode)
+
     def _set_state(self, resp_model: models.ClassicLVHumidResult) -> None:
         """Set state from get_details API model."""
         self.state.connection_status = ConnectionStatus.ONLINE
         self.state.device_status = DeviceStatus.from_bool(resp_model.enabled)
-        self.state.mode = self._reverse_mist_modes.get(resp_model.mode)
+        self.state.mode = self._reported_mist_mode(resp_model.mode)
         if self.state.mode is None:
             logger.warning('Unknown mist mode received: %s', resp_model.mode)
         self.state.humidity = resp_model.humidity
@@ -488,6 +493,18 @@ class VeSyncHumid200300S(BypassV2Mixin, VeSyncHumidifier):
         self.state.mist_level = level
         self.state.connection_status = ConnectionStatus.ONLINE
         return True
+
+
+class VeSyncHumidDual200S(VeSyncHumid200300S):
+    """Dual 200S humidifier with Sleep readback on the US variant."""
+
+    __slots__ = ()
+
+    def _reported_mist_mode(self, mode: str) -> str | None:
+        # The US model reports Sleep. Issue #126 reports the command has no effect.
+        if self.device_type == DUAL_200S_WUSR and mode == HumidifierModes.SLEEP:
+            return HumidifierModes.SLEEP
+        return super()._reported_mist_mode(mode)
 
 
 class VeSyncHumid200S(VeSyncHumid200300S):

@@ -882,6 +882,9 @@ class PurifierAutoModeTypes(Features):
     ODOR_SHIELD_PERFORMANCE = 'odorShieldPerformance'
 
 
+DUAL_200S_WUSR = 'LUH-D301S-WUSR'
+
+
 class HumidifierModes(Features):
     """VeSync humidifier modes.
 

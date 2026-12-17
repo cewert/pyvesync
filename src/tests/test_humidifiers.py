@@ -33,7 +33,9 @@ import pytest
 import pyvesync.const as const
 from pyvesync.const import HumidifierModes
 from pyvesync.base_devices.humidifier_base import VeSyncHumidifier
+from pyvesync.models.vesync_models import ResponseDeviceDetailsModel
 from base_test_cases import TestBase
+from call_json import ALL_DEVICE_MAP_DICT, DeviceList
 from utils import assert_test, parse_args
 from defaults import TestDefaults, build_bypass_v2_response
 import call_json_humidifiers
@@ -416,3 +418,28 @@ class TestHumidifiers(TestBase):
             self.run_in_loop(obj.update)
         assert obj.state.mode is None
         assert "Unknown mist mode received: bogus" in self.caplog.text
+
+    @pytest.mark.parametrize(
+        ("device_type", "expected"),
+        [
+            ("LUH-D301S-WUSR", HumidifierModes.SLEEP),
+            ("LUH-D301S-WEU", None),
+        ],
+    )
+    def test_dual_200s_sleep_readback(self, device_type, expected):
+        """Accept the observed US Sleep state without enabling the command."""
+        details = DeviceList.device_list_item(ALL_DEVICE_MAP_DICT["Dual200S"])
+        details["deviceType"] = device_type
+        self.manager.devices.add_device_from_model(
+            ResponseDeviceDetailsModel.from_dict(details), self.manager
+        )
+        (obj,) = self.manager.devices.humidifiers
+        self.mock_api.return_value = self._details_reporting_mode("Dual200S", "sleep")
+
+        self.run_in_loop(obj.update)
+
+        assert obj.state.mode == expected
+        assert HumidifierModes.SLEEP not in obj.mist_modes
+        self.mock_api.reset_mock()
+        assert self.run_in_loop(obj.set_sleep_mode) is False
+        self.mock_api.assert_not_called()

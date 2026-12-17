@@ -71,6 +71,7 @@ from pyvesync.const import (
     CUSTOM_COOK_MODE,
     CUSTOM_RECIPE_ID,
     CUSTOM_RECIPE_NAME,
+    DUAL_200S_WUSR,
     AirFryerCookModes,
     AirFryerCookStatus,
     AirFryerFeatures,
@@ -748,10 +749,10 @@ humidifier_modules = [
         setup_entry='Classic200S',
     ),
     HumidifierMap(
-        class_name='VeSyncHumid200300S',
+        class_name='VeSyncHumidDual200S',
         dev_types=[
             'Dual200S',
-            'LUH-D301S-WUSR',
+            DUAL_200S_WUSR,
             'LUH-D301S-WJP',
             'LUH-D301S-WEU',
             'LUH-D301S-KEUR',
