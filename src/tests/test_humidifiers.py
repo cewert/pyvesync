@@ -427,7 +427,7 @@ class TestHumidifiers(TestBase):
         ],
     )
     def test_dual_200s_sleep_readback(self, device_type, expected):
-        """Accept the observed US Sleep state without enabling the command."""
+        """Accept Sleep readback on the US variant only."""
         details = DeviceList.device_list_item(ALL_DEVICE_MAP_DICT["Dual200S"])
         details["deviceType"] = device_type
         self.manager.devices.add_device_from_model(
@@ -439,7 +439,39 @@ class TestHumidifiers(TestBase):
         self.run_in_loop(obj.update)
 
         assert obj.state.mode == expected
-        assert HumidifierModes.SLEEP not in obj.mist_modes
+        assert (HumidifierModes.SLEEP in obj.mist_modes) == (expected is not None)
+
+    @pytest.mark.parametrize("device_type", ["LUH-D301S-WUSR", "LUH-D301S-WEU"])
+    def test_dual_200s_set_sleep(self, device_type):
+        """Only the US variant sends Sleep, and reports it only after readback."""
+        details = DeviceList.device_list_item(ALL_DEVICE_MAP_DICT["Dual200S"])
+        details["deviceType"] = device_type
+        self.manager.devices.add_device_from_model(
+            ResponseDeviceDetailsModel.from_dict(details), self.manager
+        )
+        (obj,) = self.manager.devices.humidifiers
+        self.mock_api.return_value = self._details_reporting_mode("Dual200S", "auto")
+        self.run_in_loop(obj.update)
         self.mock_api.reset_mock()
-        assert self.run_in_loop(obj.set_sleep_mode) is False
-        self.mock_api.assert_not_called()
+        self.mock_api.return_value = build_bypass_v2_response(), 200
+
+        if device_type != "LUH-D301S-WUSR":
+            assert self.run_in_loop(obj.set_sleep_mode) is False
+            self.mock_api.assert_not_called()
+            return
+
+        assert self.run_in_loop(obj.set_sleep_mode) is True
+        self.mock_api.assert_called_once()
+        endpoint, method, body, _ = self.mock_api.call_args.args
+        assert endpoint == "/cloud/v2/deviceManaged/bypassV2"
+        assert method == "put"
+        assert body.to_dict()["payload"] == {
+            "method": "setHumidityMode",
+            "source": "APP",
+            "data": {"mode": "sleep"},
+        }
+        assert obj.state.mode == HumidifierModes.AUTO
+
+        self.mock_api.return_value = self._details_reporting_mode("Dual200S", "sleep")
+        self.run_in_loop(obj.update)
+        assert obj.state.mode == HumidifierModes.SLEEP

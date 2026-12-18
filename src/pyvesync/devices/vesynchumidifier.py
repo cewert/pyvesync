@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import orjson
@@ -26,7 +27,11 @@ from pyvesync.models.bypass_models import (
     ResultV2SetTimer,
 )
 from pyvesync.utils.colors import RGBNightlightColor
-from pyvesync.utils.device_mixins import BypassV2Mixin, process_bypassv2_result
+from pyvesync.utils.device_mixins import (
+    BYPASS_V2_BASE,
+    BypassV2Mixin,
+    process_bypassv2_result,
+)
 from pyvesync.utils.helpers import Helpers, Timer, Validators
 
 if TYPE_CHECKING:
@@ -63,14 +68,11 @@ class VeSyncHumid200300S(BypassV2Mixin, VeSyncHumidifier):
         """Initialize 200S/300S Humidifier class."""
         super().__init__(details, manager, feature_map)
 
-    def _reported_mist_mode(self, mode: str) -> str | None:
-        return self._reverse_mist_modes.get(mode)
-
     def _set_state(self, resp_model: models.ClassicLVHumidResult) -> None:
         """Set state from get_details API model."""
         self.state.connection_status = ConnectionStatus.ONLINE
         self.state.device_status = DeviceStatus.from_bool(resp_model.enabled)
-        self.state.mode = self._reported_mist_mode(resp_model.mode)
+        self.state.mode = self._reverse_mist_modes.get(resp_model.mode)
         if self.state.mode is None:
             logger.warning('Unknown mist mode received: %s', resp_model.mode)
         self.state.humidity = resp_model.humidity
@@ -496,15 +498,36 @@ class VeSyncHumid200300S(BypassV2Mixin, VeSyncHumidifier):
 
 
 class VeSyncHumidDual200S(VeSyncHumid200300S):
-    """Dual 200S humidifier with Sleep readback on the US variant."""
+    """Dual 200S humidifier with Sleep mode on the US variant."""
 
     __slots__ = ()
 
-    def _reported_mist_mode(self, mode: str) -> str | None:
-        # The US model reports Sleep. Issue #126 reports the command has no effect.
-        if self.device_type == DUAL_200S_WUSR and mode == HumidifierModes.SLEEP:
-            return HumidifierModes.SLEEP
-        return super()._reported_mist_mode(mode)
+    def __init__(
+        self,
+        details: ResponseDeviceDetailsModel,
+        manager: VeSync,
+        feature_map: HumidifierMap,
+    ) -> None:
+        """Add the US variant's mode without changing the shared device map."""
+        if details.deviceType == DUAL_200S_WUSR:
+            feature_map = replace(
+                feature_map,
+                mist_modes={**feature_map.mist_modes, HumidifierModes.SLEEP: 'sleep'},
+            )
+        super().__init__(details, manager, feature_map)
+
+    async def set_mode(self, mode: str) -> bool:
+        """Send Sleep on the US variant and leave mode updates to status reads."""
+        if mode != HumidifierModes.SLEEP or mode not in self.mist_modes:
+            return await super().set_mode(mode)
+
+        # A POST can acknowledge Sleep without applying it on this variant.
+        request = self._build_request('setHumidityMode', {'mode': self.mist_modes[mode]})
+        response, _ = await self.manager.async_call_api(
+            BYPASS_V2_BASE + 'bypassV2', 'put', request, Helpers.req_header_bypass()
+        )
+        result = Helpers.process_dev_response(logger, 'set_humidity_mode', self, response)
+        return result is not None
 
 
 class VeSyncHumid200S(VeSyncHumid200300S):
