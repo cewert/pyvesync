@@ -498,9 +498,15 @@ class VeSyncHumid200300S(BypassV2Mixin, VeSyncHumidifier):
 
 
 class VeSyncHumidDual200S(VeSyncHumid200300S):
-    """Dual 200S humidifier with Sleep mode on the US variant."""
+    """Dual 200S humidifier with Sleep mode on the US variant.
 
-    __slots__ = ()
+    The US variant accepts Sleep only through a PUT request. A successful Sleep
+    sets the mode like any other command. VeSync can return a status read slowly,
+    so a read that was sent before a command and returns after it is dropped
+    instead of overwriting the command's state.
+    """
+
+    __slots__ = ('_command_count',)
 
     def __init__(
         self,
@@ -515,19 +521,58 @@ class VeSyncHumidDual200S(VeSyncHumid200300S):
                 mist_modes={**feature_map.mist_modes, HumidifierModes.SLEEP: 'sleep'},
             )
         super().__init__(details, manager, feature_map)
+        self._command_count = 0
+
+    async def call_bypassv2_api(
+        self,
+        payload_method: str,
+        data: dict | None = None,
+        method: str = 'bypassV2',
+        endpoint: str = 'bypassV2',
+        payload_update: dict | None = None,
+    ) -> dict | None:
+        """Count every command sent, so `get_details` can detect one in between."""
+        if payload_method != 'getHumidifierStatus':
+            self._command_count += 1
+        return await super().call_bypassv2_api(
+            payload_method, data, method, endpoint, payload_update
+        )
+
+    async def get_details(self) -> None:
+        """Update state, dropping a read that a command overtook."""
+        sent_at = self._command_count
+        r_dict = await self.call_bypassv2_api('getHumidifierStatus')
+        r_model = process_bypassv2_result(
+            self, logger, 'get_details', r_dict, models.ClassicLVHumidResult
+        )
+        if r_model is None:
+            return
+        if self._command_count != sent_at:
+            logger.debug(
+                'Dropping a status read for %s that a command overtook', self.device_name
+            )
+            return
+        self._set_state(r_model)
 
     async def set_mode(self, mode: str) -> bool:
-        """Send Sleep on the US variant and leave mode updates to status reads."""
+        """Send Sleep on the US variant by PUT; other modes use the parent."""
         if mode != HumidifierModes.SLEEP or mode not in self.mist_modes:
             return await super().set_mode(mode)
 
         # A POST can acknowledge Sleep without applying it on this variant.
         request = self._build_request('setHumidityMode', {'mode': self.mist_modes[mode]})
+        self._command_count += 1
         response, _ = await self.manager.async_call_api(
             BYPASS_V2_BASE + 'bypassV2', 'put', request, Helpers.req_header_bypass()
         )
         result = Helpers.process_dev_response(logger, 'set_humidity_mode', self, response)
-        return result is not None
+        if result is None:
+            return False
+
+        self.state.mode = mode
+        self.state.device_status = DeviceStatus.ON
+        self.state.connection_status = ConnectionStatus.ONLINE
+        return True
 
 
 class VeSyncHumid200S(VeSyncHumid200300S):

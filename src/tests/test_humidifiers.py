@@ -26,6 +26,7 @@ See Also
 `call_json_fans` - Contains API responses
 """
 
+import asyncio
 import logging
 from copy import deepcopy
 from dataclasses import asdict
@@ -441,6 +442,48 @@ class TestHumidifiers(TestBase):
         assert obj.state.mode == expected
         assert (HumidifierModes.SLEEP in obj.mist_modes) == (expected is not None)
 
+    @pytest.mark.parametrize(
+        ("command", "expected", "late_raw_mode", "later_mode"),
+        [
+            ("set_sleep_mode", HumidifierModes.SLEEP, "manual", HumidifierModes.MANUAL),
+            ("set_auto_mode", HumidifierModes.AUTO, "sleep", HumidifierModes.SLEEP),
+        ],
+    )
+    def test_dual_200s_read_in_flight_during_command_is_dropped(
+        self, command, expected, late_raw_mode, later_mode
+    ):
+        """A status read sent before a command must not overwrite the command's mode."""
+        details = DeviceList.device_list_item(ALL_DEVICE_MAP_DICT["Dual200S"])
+        details["deviceType"] = "LUH-D301S-WUSR"
+        self.manager.devices.add_device_from_model(
+            ResponseDeviceDetailsModel.from_dict(details), self.manager
+        )
+        (obj,) = self.manager.devices.humidifiers
+        release = asyncio.Event()
+        late_read = self._details_reporting_mode("Dual200S", late_raw_mode)
+
+        async def fake_api(endpoint, method, body, headers):
+            if body.to_dict()["payload"]["method"] == "getHumidifierStatus":
+                await release.wait()
+                return late_read
+            return build_bypass_v2_response(), 200
+
+        self.mock_api.side_effect = fake_api
+
+        async def scenario():
+            read = asyncio.ensure_future(obj.get_details())
+            await asyncio.sleep(0)
+            assert await getattr(obj, command)() is True
+            release.set()
+            await read
+
+        self.run_in_loop(scenario)
+        assert obj.state.mode == expected
+
+        # A fresh read with no command in between applies normally.
+        self.run_in_loop(obj.get_details)
+        assert obj.state.mode == later_mode
+
     @pytest.mark.parametrize("device_type", ["LUH-D301S-WUSR", "LUH-D301S-WEU"])
     def test_dual_200s_set_sleep(self, device_type):
         """Only the US variant sends Sleep, and reports it only after readback."""
@@ -470,7 +513,8 @@ class TestHumidifiers(TestBase):
             "source": "APP",
             "data": {"mode": "sleep"},
         }
-        assert obj.state.mode == HumidifierModes.AUTO
+        assert obj.state.mode == HumidifierModes.SLEEP
+        assert obj.state.device_status == const.DeviceStatus.ON
 
         self.mock_api.return_value = self._details_reporting_mode("Dual200S", "sleep")
         self.run_in_loop(obj.update)
