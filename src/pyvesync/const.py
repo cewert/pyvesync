@@ -90,6 +90,9 @@ KELVIN_MAX = 6500
 RGB_STALE_DATA_TIMEOUT = 180  # Seconds to ignore stale API data after setting values
 RGB_FULL_BRIGHTNESS = 100  # Full brightness percentage
 
+# Humidifier mode constants
+MODE_STALE_DATA_TIMEOUT = 300  # Seconds to hold a commanded mode against stale reads
+
 # Timer constants
 DEFAULT_TIMER_ID = 1
 """Fallback timer id for devices that hold a single timer.

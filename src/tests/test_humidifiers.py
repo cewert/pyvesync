@@ -26,10 +26,10 @@ See Also
 `call_json_fans` - Contains API responses
 """
 
-import asyncio
 import logging
 from copy import deepcopy
 from dataclasses import asdict
+from types import SimpleNamespace
 import pytest
 import pyvesync.const as const
 from pyvesync.const import HumidifierModes
@@ -442,47 +442,79 @@ class TestHumidifiers(TestBase):
         assert obj.state.mode == expected
         assert (HumidifierModes.SLEEP in obj.mist_modes) == (expected is not None)
 
-    @pytest.mark.parametrize(
-        ("command", "expected", "late_raw_mode", "later_mode"),
-        [
-            ("set_sleep_mode", HumidifierModes.SLEEP, "manual", HumidifierModes.MANUAL),
-            ("set_auto_mode", HumidifierModes.AUTO, "sleep", HumidifierModes.SLEEP),
-        ],
-    )
-    def test_dual_200s_read_in_flight_during_command_is_dropped(
-        self, command, expected, late_raw_mode, later_mode
-    ):
-        """A status read sent before a command must not overwrite the command's mode."""
+    @pytest.fixture
+    def dual_200s_us(self):
+        """A US Dual 200S that has read back `auto`, with a controllable clock."""
         details = DeviceList.device_list_item(ALL_DEVICE_MAP_DICT["Dual200S"])
         details["deviceType"] = "LUH-D301S-WUSR"
         self.manager.devices.add_device_from_model(
             ResponseDeviceDetailsModel.from_dict(details), self.manager
         )
         (obj,) = self.manager.devices.humidifiers
-        release = asyncio.Event()
-        late_read = self._details_reporting_mode("Dual200S", late_raw_mode)
+        return obj
 
-        async def fake_api(endpoint, method, body, headers):
-            if body.to_dict()["payload"]["method"] == "getHumidifierStatus":
-                await release.wait()
-                return late_read
-            return build_bypass_v2_response(), 200
-
-        self.mock_api.side_effect = fake_api
-
-        async def scenario():
-            read = asyncio.ensure_future(obj.get_details())
-            await asyncio.sleep(0)
-            assert await getattr(obj, command)() is True
-            release.set()
-            await read
-
-        self.run_in_loop(scenario)
-        assert obj.state.mode == expected
-
-        # A fresh read with no command in between applies normally.
+    def _read_mode(self, obj, raw_mode, humidity=None):
+        response, status = self._details_reporting_mode("Dual200S", raw_mode)
+        if humidity is not None:
+            response["result"]["result"]["humidity"] = humidity
+        self.mock_api.return_value = response, status
         self.run_in_loop(obj.get_details)
-        assert obj.state.mode == later_mode
+
+    @pytest.mark.parametrize(
+        ("command", "commanded", "commanded_raw", "other_raw", "other_mode"),
+        [
+            ("set_sleep_mode", HumidifierModes.SLEEP, "sleep", "manual", HumidifierModes.MANUAL),
+            ("set_auto_mode", HumidifierModes.AUTO, "auto", "sleep", HumidifierModes.SLEEP),
+        ],
+    )
+    def test_dual_200s_stale_read_after_command_is_held(
+        self, dual_200s_us, monkeypatch, command, commanded, commanded_raw,
+        other_raw, other_mode,
+    ):
+        """A read of the old mode after a command keeps the commanded mode until it ends."""
+        obj = dual_200s_us
+        clock = [1000.0]
+        monkeypatch.setattr(
+            "pyvesync.devices.vesynchumidifier.time",
+            SimpleNamespace(time=lambda: clock[0]),
+        )
+        old_raw = "manual" if commanded_raw != "manual" else "auto"
+        self._read_mode(obj, old_raw)
+        self.mock_api.return_value = build_bypass_v2_response(), 200
+        assert self.run_in_loop(getattr(obj, command)) is True
+        assert obj.state.mode == commanded
+
+        # Stale reads keep the commanded mode but still apply other fields.
+        clock[0] += 60
+        self._read_mode(obj, old_raw, humidity=33)
+        assert obj.state.mode == commanded
+        assert obj.state.humidity == 33
+
+        # A read of the commanded mode ends the hold; a later read applies.
+        clock[0] += 60
+        self._read_mode(obj, commanded_raw)
+        assert obj.state.mode == commanded
+        self._read_mode(obj, other_raw)
+        assert obj.state.mode == other_mode
+
+    @pytest.mark.parametrize("command", ["set_sleep_mode", "set_auto_mode"])
+    def test_dual_200s_hold_expires(self, dual_200s_us, monkeypatch, command):
+        """After the deadline a stale read applies and the hold is gone."""
+        obj = dual_200s_us
+        clock = [1000.0]
+        monkeypatch.setattr(
+            "pyvesync.devices.vesynchumidifier.time",
+            SimpleNamespace(time=lambda: clock[0]),
+        )
+        self._read_mode(obj, "manual")
+        self.mock_api.return_value = build_bypass_v2_response(), 200
+        assert self.run_in_loop(getattr(obj, command)) is True
+        held = obj.state.mode
+
+        clock[0] += const.MODE_STALE_DATA_TIMEOUT + 1
+        self._read_mode(obj, "manual")
+        assert obj.state.mode == HumidifierModes.MANUAL
+        assert held != HumidifierModes.MANUAL
 
     @pytest.mark.parametrize("device_type", ["LUH-D301S-WUSR", "LUH-D301S-WEU"])
     def test_dual_200s_set_sleep(self, device_type):
